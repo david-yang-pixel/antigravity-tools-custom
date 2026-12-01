@@ -376,10 +376,25 @@ fn upstream_conversation_id(session: &str) -> String {
     id
 }
 
-fn require_leading_system(payload: &mut Value) -> Result<(), ChatError> {
+/// Default system message for a request that brings none (client model checks, plain
+/// chats). It must not open like an agent prompt; see `opens_like_agent_prompt`.
+pub const DEFAULT_SYSTEM_PROMPT: &str = "Help the user with their request.";
+
+/// The system message added to a request without one, or `None` when that is turned
+/// off. `ABV_WORKBUDDY_DEFAULT_SYSTEM` replaces the default; an empty value disables it.
+fn default_system() -> Option<String> {
+    configured_text(
+        std::env::var("ABV_WORKBUDDY_DEFAULT_SYSTEM").ok(),
+        DEFAULT_SYSTEM_PROMPT,
+    )
+}
+
+/// WorkBuddy requires a leading system message. The caller's own system message is
+/// moved first and kept as is; only a request with none gets `default` added.
+fn require_leading_system(payload: &mut Value, default: Option<&str>) -> Result<(), ChatError> {
     let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else {
         return Err(ChatError::Request(
-            "WorkBuddy requires a leading system message from the caller".into(),
+            "WorkBuddy requests need a messages array".into(),
         ));
     };
     if messages
@@ -396,9 +411,15 @@ fn require_leading_system(payload: &mut Value) -> Result<(), ChatError> {
         messages.insert(0, system);
         return Ok(());
     }
-    Err(ChatError::Request(
-        "WorkBuddy requires a leading system message from the caller".into(),
-    ))
+    let Some(default) = default else {
+        return Err(ChatError::Request(
+            "This model requires a system message. Set a system prompt in the client, \
+             or unset ABV_WORKBUDDY_DEFAULT_SYSTEM on the gateway so it adds one."
+                .into(),
+        ));
+    };
+    messages.insert(0, json!({"role":"system","content":default}));
+    Ok(())
 }
 
 /// Default neutral first line for a system message that opens like a third-party
@@ -408,13 +429,18 @@ pub const DEFAULT_SYSTEM_LEAD: &str = "Follow the instructions below.";
 /// The neutral first line, or `None` when normalization is turned off.
 /// `ABV_WORKBUDDY_SYSTEM_LEAD` replaces the default; an empty value disables it.
 fn system_lead() -> Option<String> {
-    lead_from(std::env::var("ABV_WORKBUDDY_SYSTEM_LEAD").ok())
+    configured_text(
+        std::env::var("ABV_WORKBUDDY_SYSTEM_LEAD").ok(),
+        DEFAULT_SYSTEM_LEAD,
+    )
 }
-fn lead_from(value: Option<String>) -> Option<String> {
+/// An environment text setting: unset uses `default`, a value replaces it (trimmed),
+/// and an empty value turns the behavior off.
+fn configured_text(value: Option<String>, default: &str) -> Option<String> {
     match value {
         Some(value) if value.trim().is_empty() => None,
         Some(value) => Some(value.trim().to_owned()),
-        None => Some(DEFAULT_SYSTEM_LEAD.to_owned()),
+        None => Some(default.to_owned()),
     }
 }
 
@@ -527,7 +553,7 @@ pub async fn chat(
             }
         }
     }
-    require_leading_system(&mut payload)?;
+    require_leading_system(&mut payload, default_system().as_deref())?;
     neutralize_system_openings(&mut payload);
     let conversation =
         upstream_conversation_id(&format!("{}:{}", account.id, session_key(scope, &payload)));
@@ -910,7 +936,7 @@ mod tests {
         assert!(super::super::login::poll(&started.id).await.is_err());
     }
     #[tokio::test]
-    async fn workbuddy_caller_system_is_kept_and_a_missing_one_is_not_invented() {
+    async fn workbuddy_caller_system_is_kept_and_a_missing_one_gets_the_default() {
         let _dir = crate::proxy::monitor::prompt_log_tests::TestDataDir::new();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         std::env::set_var(
@@ -931,15 +957,27 @@ mod tests {
         let account =
             super::super::accounts::parse_import(json!({"uid":"test","accessToken":"secret"}))
                 .unwrap();
-        let user_only = chat(
+        // A user-only request (client model checks, plain chats) gets the default system
+        // first; the caller's own message reaches the upstream unchanged after it.
+        let user_only: Value = chat(
             &account,
             "test",
             json!({"messages":[{"role":"user","content":"original content"}]}),
             "user-only",
             tokio::time::Instant::now() + Duration::from_secs(2),
         )
-        .await;
-        assert!(matches!(user_only, Err(ChatError::Request(_))));
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(
+            user_only["messages"],
+            json!([
+                {"role":"system","content":"Help the user with their request."},
+                {"role":"user","content":"original content"},
+            ])
+        );
         for payload in [
             json!({"messages":[{"role":"system","content":"original content"}]}),
             json!({"messages":[{"role":"user","content":"later"},{"role":"developer","content":"original content"}]}),
@@ -956,8 +994,54 @@ mod tests {
             let body: Value = response.json().await.unwrap();
             assert_eq!(body["messages"][0]["role"], "system");
             assert_eq!(body["messages"][0]["content"], "original content");
-            assert!(!body.to_string().contains("You are a helpful assistant."));
+            assert!(!body.to_string().contains(DEFAULT_SYSTEM_PROMPT));
         }
+    }
+
+    #[test]
+    fn workbuddy_missing_system_is_filled_only_when_a_default_is_configured() {
+        let user_only = || json!({"messages":[{"role":"user","content":"hi"}]});
+        let mut custom = user_only();
+        require_leading_system(&mut custom, Some("Custom.")).unwrap();
+        assert_eq!(
+            custom["messages"],
+            json!([{"role":"system","content":"Custom."},{"role":"user","content":"hi"}])
+        );
+        // Turned off: the request stays untouched and the error names the setting.
+        let mut off = user_only();
+        let Err(ChatError::Request(message)) = require_leading_system(&mut off, None) else {
+            panic!("a user-only request must be refused when the default is off");
+        };
+        assert!(
+            message.contains("ABV_WORKBUDDY_DEFAULT_SYSTEM"),
+            "{message}"
+        );
+        assert_eq!(off, user_only());
+        // A body without messages is malformed, whatever the default.
+        assert!(matches!(
+            require_leading_system(&mut json!({}), Some("Custom.")),
+            Err(ChatError::Request(_))
+        ));
+        // The default applies when unset, a value replaces it, and empty turns it off.
+        assert_eq!(
+            configured_text(None, DEFAULT_SYSTEM_PROMPT).as_deref(),
+            Some(DEFAULT_SYSTEM_PROMPT)
+        );
+        assert_eq!(
+            configured_text(Some(" Custom. ".into()), DEFAULT_SYSTEM_PROMPT).as_deref(),
+            Some("Custom.")
+        );
+        assert_eq!(
+            configured_text(Some("  ".into()), DEFAULT_SYSTEM_PROMPT),
+            None
+        );
+        // The default must not read as an agent opening, or it would collect the neutral
+        // lead line and risk the upstream channel check it exists to avoid.
+        assert!(
+            !crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::opens_like_agent_prompt(
+                DEFAULT_SYSTEM_PROMPT
+            )
+        );
     }
 
     #[tokio::test]
@@ -1104,12 +1188,18 @@ mod tests {
         assert_eq!(payload["messages"][2], untouched);
         assert_eq!(payload["messages"][3], user);
         // The default applies when unset, a value replaces it, and empty turns it off.
-        assert_eq!(lead_from(None).as_deref(), Some(DEFAULT_SYSTEM_LEAD));
         assert_eq!(
-            lead_from(Some(" Custom. ".into())).as_deref(),
+            configured_text(None, DEFAULT_SYSTEM_LEAD).as_deref(),
+            Some(DEFAULT_SYSTEM_LEAD)
+        );
+        assert_eq!(
+            configured_text(Some(" Custom. ".into()), DEFAULT_SYSTEM_LEAD).as_deref(),
             Some("Custom.")
         );
-        assert_eq!(lead_from(Some("  ".into())), None);
+        assert_eq!(
+            configured_text(Some("  ".into()), DEFAULT_SYSTEM_LEAD),
+            None
+        );
     }
 
     #[tokio::test]

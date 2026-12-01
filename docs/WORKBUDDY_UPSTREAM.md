@@ -144,7 +144,7 @@ headless 授权可通过这些接口发起，然后在任意浏览器打开返�
 - 支持文本、图片输入、函数工具、多轮工具结果、推理文本和缓存 token 用量。
 - Responses 需要发送完整对话历史。不支持 `previous_response_id`、服务端 conversation / background、内置搜索等 hosted tools、custom tools 或 JSON schema 输出；明确返回参数错误，不会悄悄丢弃历史。函数工具可用。
 - 不支持 WorkBuddy 的 Gemini 原生、WebSocket、旧 Completions、独立计数、图片生成和音频接口。Gemini 模型列表不展示 WorkBuddy 模型。
-- 候选目录来自模型同步。调用方没有提供 system 消息时直接拒绝，不代写固定提示词；已有的 system / developer 内容会保留，并在需要时移到首条。
+- 候选目录来自模型同步。已有的 system / developer 内容会原样保留，并在需要时移到首条。上游要求请求带 system 消息；调用方一条都没有时（如客户端的「检测模型」、只发用户消息的简单对话），网关在最前面补一条 system `Help the user with their request.`，用户消息原样跟在后面。这句刻意不以 `You are` 等角色开场白开头，不会触发下一条的中性行处理。环境变量 `ABV_WORKBUDDY_DEFAULT_SYSTEM` 可以替换这条文本；设为空字符串则不补，直接返回 HTTP 400 `workbuddy_request_unsupported`，提示在客户端设置 system 提示词。
 - 国内网关会扫描每条 system 消息的开头，命中其「已知第三方 agent 提示」清单时返回 11128。发送前，网关检查每条 system 消息开头 512 个字符：某一行以 `You are` / `You're` / `Act as` / `你是` / `您是` 开场，或出现 `x-…billing…:`、`cc_version=` 这类客户端计费伪 Header，就在这条 system 消息最前面加一行中性文本 `Follow the instructions below.`。原文不删不改，未命中的消息逐字节不变，点名 WorkBuddy / CodeBuddy 的开头不处理。环境变量 `ABV_WORKBUDDY_SYSTEM_LEAD` 可以替换这行文本，设为空字符串则关闭此处理。腾讯的清单不公开，这是按常见 agent 开头做的广谱识别，不能保证覆盖全部。
 - `prompt_tokens` 已包含缓存命中，不重复累加；`prompt_cache_hit_tokens` 规范化为缓存读取量。没有真实 usage 或中断时，受共享监控现有估算和已收到内容范围限制。
 - 流中途报错或未完成就断开时，调用日志和结算标记失败，按次价格不扣费；已采集的用量仍按现有 token 价格规则结算。响应头已经发出时，客户端收到的是流读取错误，原 HTTP 200 无法改写。
