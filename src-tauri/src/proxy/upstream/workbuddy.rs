@@ -70,6 +70,28 @@ fn is_inference_path(path: &str) -> bool {
     crate::proxy::middleware::model_registry::is_inference_path(path)
 }
 
+/// Chat `response_format` and Responses `text.format` reach WorkBuddy only when
+/// `ABV_WORKBUDDY_STRUCTURED_OUTPUT` is truthy; otherwise they are refused as before.
+/// Off by default: upstream support is unverified and the official client is not
+/// known to send these fields.
+fn dialect() -> codec::Dialect {
+    dialect_from(
+        std::env::var("ABV_WORKBUDDY_STRUCTURED_OUTPUT")
+            .ok()
+            .as_deref(),
+    )
+}
+fn dialect_from(value: Option<&str>) -> codec::Dialect {
+    codec::Dialect {
+        structured_output: value.is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        }),
+    }
+}
+
 async fn dispatch(
     settings: Settings,
     published: crate::modules::model_registry::PublishedModel,
@@ -132,7 +154,7 @@ async fn dispatch(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let namespaced = codec::namespaced_tools(&payload);
-    let payload = match codec::request(protocol, payload) {
+    let payload = match codec::request_for(protocol, payload, dialect()) {
         Ok(payload) => payload,
         Err(message) => {
             return error(

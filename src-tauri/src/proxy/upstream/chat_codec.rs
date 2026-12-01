@@ -94,16 +94,9 @@ pub struct Dialect {
     pub structured_output: bool,
 }
 impl Dialect {
-    pub const WORKBUDDY: Self = Self {
-        structured_output: false,
-    };
     pub const OPENAI_COMPATIBLE: Self = Self {
         structured_output: true,
     };
-}
-
-pub fn request(protocol: Protocol, body: Value) -> Result<Value, String> {
-    request_for(protocol, body, Dialect::WORKBUDDY)
 }
 
 /// Responses `text.format` as a Chat `response_format`; `None` for plain text.

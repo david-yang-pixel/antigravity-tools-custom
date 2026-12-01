@@ -219,9 +219,31 @@ async fn workbuddy_native_stream_to_three_protocols_and_pool_release() {
         StatusCode::SERVICE_UNAVAILABLE
     );
 }
+/// The WorkBuddy request conversion with structured output left at its default (off).
+fn convert(protocol: codec::Protocol, body: Value) -> Result<Value, String> {
+    codec::request_for(protocol, body, dialect_from(None))
+}
+
+#[test]
+fn workbuddy_structured_output_is_opt_in() {
+    assert!(!dialect_from(None).structured_output);
+    for off in ["", "0", "false", "no", "off", "maybe"] {
+        assert!(!dialect_from(Some(off)).structured_output, "{off:?}");
+    }
+    for on in ["1", "true", " TRUE ", "yes", "on"] {
+        assert!(dialect_from(Some(on)).structured_output, "{on:?}");
+    }
+    let body = json!({"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}],"response_format":{"type":"json_object"}});
+    let refused = codec::request_for(codec::Protocol::Chat, body.clone(), dialect_from(None));
+    assert!(refused.unwrap_err().contains("response_format"));
+    let forwarded =
+        codec::request_for(codec::Protocol::Chat, body, dialect_from(Some("true"))).unwrap();
+    assert_eq!(forwarded["response_format"]["type"], "json_object");
+}
+
 #[test]
 fn workbuddy_codec_preserves_tools_images_and_rejects_stateful_loss() {
-    use codec::{request as convert, Protocol};
+    use codec::Protocol;
     let converted = convert(Protocol::Responses,json!({"input":[{"role":"user","content":[{"type":"input_text","text":"look"},{"type":"input_image","image_url":"https://example.com/a.png"}]},{"type":"function_call","call_id":"call_1","name":"weather","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"rain"}],"tools":[{"type":"function","name":"weather","parameters":{"type":"object"}}]})).unwrap();
     assert_eq!(
         converted["messages"][0]["content"][1]["image_url"]["url"],
@@ -273,7 +295,7 @@ fn workbuddy_codec_preserves_tools_images_and_rejects_stateful_loss() {
 }
 #[test]
 fn workbuddy_codec_round_trips_codex_namespace_tools() {
-    use codec::{namespaced_tools, request as convert, Output, Protocol};
+    use codec::{namespaced_tools, Output, Protocol};
     // Shape captured from Codex: grouped function tools plus an MCP server namespace.
     let body = json!({
         "input":[
@@ -404,7 +426,7 @@ fn grouping_tools() -> Value {
 }
 #[test]
 fn workbuddy_codec_groups_parallel_responses_calls_per_turn() {
-    use codec::{request as convert, Protocol};
+    use codec::Protocol;
     let fc = |id: &str| json!({"type":"function_call","call_id":id,"name":"read","arguments":format!("{{\"path\":\"{id}\"}}")});
     let out =
         |id: &str| json!({"type":"function_call_output","call_id":id,"output":format!("out {id}")});
@@ -489,7 +511,7 @@ fn workbuddy_codec_groups_parallel_responses_calls_per_turn() {
 }
 #[test]
 fn workbuddy_streamed_parallel_calls_replay_as_one_assistant_turn() {
-    use codec::{namespaced_tools, request as convert, Output, Protocol};
+    use codec::{namespaced_tools, Output, Protocol};
     let first = json!({"input":[{"role":"user","content":"go"}],"tools":grouping_tools()});
     let mut output =
         Output::new(Protocol::Responses, "wb-test").with_namespaced(namespaced_tools(&first));
