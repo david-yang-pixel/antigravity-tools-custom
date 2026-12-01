@@ -142,7 +142,8 @@ headless 授权可通过这些接口发起，然后在任意浏览器打开返�
 支持 Chat Completions、HTTP Responses（含 `/responses` 别名）和 Anthropic Messages 的 JSON 与 SSE。腾讯原生接口为 Chat SSE；边界适配器完成参数、工具调用、图片内容及响应事件转换，共享中间件继续执行鉴权、模型权限、并发准入、日志和扣费。Google 专用 Gemini 流水线保持原路径。
 
 - 支持文本、图片输入、函数工具、多轮工具结果、推理文本和缓存 token 用量。
-- Responses 需要发送完整对话历史。不支持 `previous_response_id`、服务端 conversation / background、内置搜索等 hosted tools、custom tools 或 JSON schema 输出；明确返回参数错误，不会悄悄丢弃历史。函数工具可用。
+- Responses 需要发送完整对话历史。不支持 `previous_response_id`、服务端 conversation / background、内置搜索等 hosted tools、custom tools；明确返回参数错误，不会悄悄丢弃历史。函数工具可用。
+- 结构化输出（Chat `response_format`、Responses `text.format` 的 JSON object / JSON schema）默认拒绝，返回 HTTP 400 `workbuddy_request_unsupported`。上游是否真正遵守尚未验证，官方客户端也未见发送这些字段。设置 `ABV_WORKBUDDY_STRUCTURED_OUTPUT=true` 后改为原样转发给上游，由上游决定是否支持。
 - 不支持 WorkBuddy 的 Gemini 原生、WebSocket、旧 Completions、独立计数、图片生成和音频接口。Gemini 模型列表不展示 WorkBuddy 模型。
 - 候选目录来自模型同步。已有的 system / developer 内容会原样保留，并在需要时移到首条。上游要求请求带 system 消息；调用方一条都没有时（如客户端的「检测模型」、只发用户消息的简单对话），网关在最前面补一条 system `Help the user with their request.`，用户消息原样跟在后面。这句刻意不以 `You are` 等角色开场白开头，不会触发下一条的中性行处理。环境变量 `ABV_WORKBUDDY_DEFAULT_SYSTEM` 可以替换这条文本；设为空字符串则不补，直接返回 HTTP 400 `workbuddy_request_unsupported`，提示在客户端设置 system 提示词。
 - 国内网关会扫描每条 system 消息的开头，命中其「已知第三方 agent 提示」清单时返回 11128。发送前，网关检查每条 system 消息开头 512 个字符：某一行以 `You are` / `You're` / `Act as` / `你是` / `您是` 开场，或出现 `x-…billing…:`、`cc_version=` 这类客户端计费伪 Header，就在这条 system 消息最前面加一行中性文本 `Follow the instructions below.`。原文不删不改，未命中的消息逐字节不变，点名 WorkBuddy / CodeBuddy 的开头不处理。环境变量 `ABV_WORKBUDDY_SYSTEM_LEAD` 可以替换这行文本，设为空字符串则关闭此处理。腾讯的清单不公开，这是按常见 agent 开头做的广谱识别，不能保证覆盖全部。
